@@ -1,8 +1,8 @@
 import os
+import io
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from collections import defaultdict
-from urllib.parse import quote
 import pandas as pd
 import streamlit as st
 import matplotlib.pyplot as plt
@@ -20,32 +20,33 @@ def get_ist_today():
     return datetime.now(IST).date()
 
 
-# --- Custom Styling for Big Buttons & Friendly UI ---
+# --- Custom Maroon Theme & Big Button Styling ---
 st.markdown("""
 <style>
-    /* Big primary Log Expense button */
+    /* Big Maroon Primary Button */
     div[data-testid="stButton"] > button[kind="primary"] {
         min-height: 3.6rem;
         font-size: 1.15rem;
         font-weight: 700;
         border-radius: 12px;
         letter-spacing: 0.3px;
-    }
-    /* Payment gateway pill buttons */
-    .upi-btn {
-        display: inline-block;
-        padding: 0.65rem 1.1rem;
-        margin: 0.25rem 0.4rem 0.25rem 0;
-        background: linear-gradient(135deg, #0D9488, #0284C7);
+        background-color: #800000 !important;
+        border-color: #800000 !important;
         color: #FFFFFF !important;
-        text-decoration: none;
-        font-weight: 600;
-        border-radius: 10px;
-        font-size: 0.95rem;
-        box-shadow: 0 2px 6px rgba(0,0,0,0.12);
     }
-    .upi-btn:hover {
-        opacity: 0.92;
+    div[data-testid="stButton"] > button[kind="primary"]:hover {
+        background-color: #5C0000 !important;
+        border-color: #5C0000 !important;
+    }
+    /* Secondary & Download Buttons Accent */
+    div[data-testid="stButton"] > button[kind="secondary"]:hover,
+    div[data-testid="stDownloadButton"] > button:hover {
+        border-color: #800000 !important;
+        color: #800000 !important;
+    }
+    /* Metric Value Accent */
+    div[data-testid="stMetricValue"] {
+        color: #800000;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -92,13 +93,14 @@ def get_all_categories(exp_df, budgets):
     return sorted(cat_map.values(), key=lambda x: x.lower())
 
 
-def build_upi_link(upi_id: str, payee_name: str, amount: float, note: str, scheme: str = "upi://pay") -> str:
-    params = [f"pa={quote(upi_id.strip())}", f"pn={quote(payee_name.strip() or 'Merchant')}", "cu=INR"]
-    if amount > 0:
-        params.append(f"am={amount:.2f}")
-    if note.strip():
-        params.append(f"tn={quote(note.strip())}")
-    return f"{scheme}?{'&'.join(params)}"
+def to_excel_bytes(df: pd.DataFrame) -> bytes | None:
+    buffer = io.BytesIO()
+    try:
+        with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+            df.to_excel(writer, index=False, sheet_name="Expenses")
+        return buffer.getvalue()
+    except ImportError:
+        return None
 
 
 init_files()
@@ -124,23 +126,6 @@ def log_expense_dialog():
 
     note = st.text_input("Note (optional)", placeholder="Lunch, cab, groceries...")
 
-    # Optional Mobile UPI Quick Pay inside Log Window
-    with st.expander("📲 Pay via Mobile UPI App First"):
-        upi_id = st.text_input("Payee UPI ID", placeholder="merchant@okicici or 9876543210@ybl", key="dlg_upi")
-        if upi_id.strip():
-            generic_upi = build_upi_link(upi_id, category or "Expense", amount, note, "upi://pay")
-            gpay_upi = build_upi_link(upi_id, category or "Expense", amount, note, "tez://upi/pay")
-            phonepe_upi = build_upi_link(upi_id, category or "Expense", amount, note, "phonepe://pay")
-            paytm_upi = build_upi_link(upi_id, category or "Expense", amount, note, "paytmmp://pay")
-            st.markdown(
-                f'<a class="upi-btn" href="{generic_upi}">Any UPI App</a>'
-                f'<a class="upi-btn" href="{gpay_upi}">GPay</a>'
-                f'<a class="upi-btn" href="{phonepe_upi}">PhonePe</a>'
-                f'<a class="upi-btn" href="{paytm_upi}">Paytm</a>',
-                unsafe_allow_html=True,
-            )
-            st.caption("Tap on mobile to open your payment app, then click Save below.")
-
     if st.button("✅ Save & Close", use_container_width=True, type="primary"):
         if not category:
             st.error("Please enter a category name.")
@@ -155,7 +140,6 @@ def log_expense_dialog():
         updated = pd.concat([expenses_df, new_row], ignore_index=True)
         updated.to_csv(EXPENSES_FILE, index=False)
 
-        # Queue toast so it survives st.rerun() and closes the dialog
         toast_msg = f"Added ₹{amount:,.2f} to {category}"
         toast_icon = "✅"
         if category.lower() in budgets:
@@ -198,7 +182,7 @@ def edit_expense_dialog(row_id: int):
         st.rerun()
 
 
-# --- Sidebar: Monthly Budget Limits & Mobile Payment Launcher ---
+# --- Sidebar: Monthly Budget Limits ---
 with st.sidebar:
     st.header("🎯 Monthly Limits")
     limit_cat = st.selectbox("Category", options=all_categories, key="limit_cat")
@@ -224,17 +208,6 @@ with st.sidebar:
                 ).to_csv(BUDGETS_FILE, index=False)
                 st.session_state["pending_toast"] = (f"Limit removed for {limit_cat}", "🗑️")
                 st.rerun()
-
-    st.divider()
-    st.header("📲 Quick Mobile Pay")
-    sb_upi = st.text_input("UPI ID", placeholder="name@upi", key="sb_upi")
-    sb_amt = st.number_input("Quick Pay Amount (₹)", min_value=0.0, value=0.0, step=50.0, key="sb_amt")
-    sb_note = st.text_input("Payment Note", placeholder="Rent / Dinner", key="sb_note")
-    if sb_upi.strip():
-        link = build_upi_link(sb_upi, "Payment", sb_amt, sb_note, "upi://pay")
-        st.markdown(f'<a class="upi-btn" href="{link}">🚀 Open UPI App</a>', unsafe_allow_html=True)
-    else:
-        st.caption("Enter a UPI ID to generate a direct mobile payment link.")
 
 
 # --- Main Header + BIG Log Expense Button ---
@@ -323,15 +296,15 @@ with col_sheet:
     else:
         ordered_records = list(reversed(enriched_records))
         display_df = pd.DataFrame(ordered_records)
+        export_cols = ["Date", "Category", "Note", "Expense", "Monthly Limit", "Month Spent", "Remaining", "Signal"]
+        export_df = display_df[export_cols]
 
         def highlight_over_limit(row):
             if row["Signal"] == "🔴 OVER LIMIT":
-                return ["background-color: rgba(220, 38, 38, 0.22);"] * len(row)
+                return ["background-color: rgba(128, 0, 0, 0.22);"] * len(row)
             return [""] * len(row)
 
-        styled_df = display_df[
-            ["Date", "Category", "Note", "Expense", "Monthly Limit", "Month Spent", "Remaining", "Signal"]
-        ].style.apply(highlight_over_limit, axis=1).format({
+        styled_df = export_df.style.apply(highlight_over_limit, axis=1).format({
             "Expense": "₹{:,.2f}",
             "Month Spent": "₹{:,.2f}"
         })
@@ -346,6 +319,31 @@ with col_sheet:
             key="expense_table"
         )
 
+        # --- One-Click CSV & Excel Export ---
+        file_tag = "all_time" if preset == "All Time" else f"{start_date}_to_{end_date}"
+        exp_c1, exp_c2 = st.columns(2)
+        with exp_c1:
+            st.download_button(
+                label="📥 Export CSV",
+                data=export_df.to_csv(index=False).encode("utf-8-sig"),
+                file_name=f"expenses_{file_tag}.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+        with exp_c2:
+            excel_bytes = to_excel_bytes(export_df)
+            if excel_bytes is not None:
+                st.download_button(
+                    label="📊 Export Excel (.xlsx)",
+                    data=excel_bytes,
+                    file_name=f"expenses_{file_tag}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                )
+            else:
+                st.button("📊 Export Excel (install openpyxl)", disabled=True, use_container_width=True)
+
+        # --- Selected Row Actions ---
         selected_rows = event.selection.rows if event and event.selection else []
         if selected_rows:
             chosen = ordered_records[selected_rows[0]]
@@ -378,15 +376,18 @@ with col_chart:
         fig, ax = plt.subplots(figsize=(4.5, 4.5))
         fig.patch.set_alpha(0.0)
         ax.patch.set_alpha(0.0)
-        palette = ["#0EA5E9", "#10B981", "#F59E0B", "#8B5CF6", "#EF4444", "#06B6D4", "#EC4899"]
+        maroon_palette = [
+            "#800000", "#A52A2A", "#B91C1C", "#D97706",
+            "#9F1239", "#7F1D1D", "#E11D48"
+        ]
         wedges, texts, autotexts = ax.pie(
             list(cat_sums.values()),
             labels=list(cat_sums.keys()),
             autopct="%1.1f%%",
             startangle=140,
-            colors=[palette[i % len(palette)] for i in range(len(cat_sums))],
+            colors=[maroon_palette[i % len(maroon_palette)] for i in range(len(cat_sums))],
             wedgeprops=dict(width=0.45, edgecolor="none"),
-            textprops=dict(color="#64748B", fontsize=9, fontweight="bold")
+            textprops=dict(color="#4A0E0E", fontsize=9, fontweight="bold")
         )
         for autotext in autotexts:
             autotext.set_color("#FFFFFF")
