@@ -13,6 +13,8 @@ st.set_page_config(page_title="Expense Tracker", page_icon="💰", layout="wide"
 IST = ZoneInfo("Asia/Kolkata")
 EXPENSES_FILE = "expenses.csv"
 BUDGETS_FILE = "budgets.csv"
+EXPENSE_COLS = ["Date", "Category", "Amount", "Note"]
+BUDGET_COLS = ["Category", "Monthly_Budget"]
 DEFAULT_CATEGORIES = ["Food", "Transport", "Rent", "Shopping", "Utilities", "Entertainment", "Medical"]
 
 
@@ -60,27 +62,45 @@ if "pending_toast" in st.session_state:
 # --- Data Helpers ---
 def init_files():
     if not os.path.exists(EXPENSES_FILE):
-        pd.DataFrame(columns=["Date", "Category", "Amount", "Note"]).to_csv(EXPENSES_FILE, index=False)
+        pd.DataFrame(columns=EXPENSE_COLS).to_csv(EXPENSES_FILE, index=False)
     if not os.path.exists(BUDGETS_FILE):
-        pd.DataFrame(columns=["Category", "Monthly_Budget"]).to_csv(BUDGETS_FILE, index=False)
+        pd.DataFrame(columns=BUDGET_COLS).to_csv(BUDGETS_FILE, index=False)
 
 
 def load_expenses():
-    df = pd.read_csv(EXPENSES_FILE)
+    try:
+        df = pd.read_csv(EXPENSES_FILE)
+    except Exception:
+        return pd.DataFrame(columns=EXPENSE_COLS)
+
     if df.empty:
-        return pd.DataFrame(columns=["Date", "Category", "Amount", "Note"])
+        return pd.DataFrame(columns=EXPENSE_COLS)
+
+    # Guard against duplicate or extra columns in CSV
+    df = df.loc[:, ~df.columns.duplicated()].copy()
+    for col in EXPENSE_COLS:
+        if col not in df.columns:
+            df[col] = "" if col == "Note" else None
+
+    df = df[EXPENSE_COLS].dropna(subset=["Date", "Category", "Amount"]).copy()
     df["Date"] = pd.to_datetime(df["Date"]).dt.date
     df["Amount"] = df["Amount"].astype(float)
-    df["Note"] = df["Note"].fillna("")
-    return df
+    df["Note"] = df["Note"].fillna("").astype(str)
+    return df.reset_index(drop=True)
 
 
 def load_budgets():
-    df = pd.read_csv(BUDGETS_FILE)
+    try:
+        df = pd.read_csv(BUDGETS_FILE)
+    except Exception:
+        return {}
+
+    df = df.loc[:, ~df.columns.duplicated()].copy()
     budgets = {}
-    for _, row in df.iterrows():
-        cat = str(row["Category"]).strip()
-        budgets[cat.lower()] = (cat, float(row["Monthly_Budget"]))
+    if "Category" in df.columns and "Monthly_Budget" in df.columns:
+        for _, row in df.dropna(subset=["Category", "Monthly_Budget"]).iterrows():
+            cat = str(row["Category"]).strip()
+            budgets[cat.lower()] = (cat, float(row["Monthly_Budget"]))
     return budgets
 
 
@@ -131,13 +151,12 @@ def log_expense_dialog():
             st.error("Please enter a category name.")
             return
 
-        new_row = pd.DataFrame([{
-            "Date": exp_date.strftime("%Y-%m-%d"),
-            "Category": category,
-            "Amount": float(amount),
-            "Note": note.strip()
-        }])
-        updated = pd.concat([expenses_df, new_row], ignore_index=True)
+        current_df = load_expenses()
+        new_row = pd.DataFrame(
+            [[exp_date.strftime("%Y-%m-%d"), category, float(amount), note.strip()]],
+            columns=EXPENSE_COLS
+        )
+        updated = pd.concat([current_df[EXPENSE_COLS], new_row], ignore_index=True)
         updated.to_csv(EXPENSES_FILE, index=False)
 
         toast_msg = f"Added ₹{amount:,.2f} to {category}"
@@ -176,8 +195,8 @@ def edit_expense_dialog(row_id: int):
         if not e_cat.strip():
             st.error("Category cannot be empty.")
             return
-        raw_df.loc[row_id] = [e_date.strftime("%Y-%m-%d"), e_cat.strip(), float(e_amt), e_note.strip()]
-        raw_df.to_csv(EXPENSES_FILE, index=False)
+        raw_df.loc[row_id, EXPENSE_COLS] = [e_date.strftime("%Y-%m-%d"), e_cat.strip(), float(e_amt), e_note.strip()]
+        raw_df[EXPENSE_COLS].to_csv(EXPENSES_FILE, index=False)
         st.session_state["pending_toast"] = ("Expense updated!", "✅")
         st.rerun()
 
@@ -194,7 +213,8 @@ with st.sidebar:
         if st.button("Save Limit", use_container_width=True):
             budgets[limit_cat.lower()] = (limit_cat, new_limit)
             pd.DataFrame(
-                [{"Category": disp, "Monthly_Budget": amt} for disp, amt in budgets.values()]
+                [{"Category": disp, "Monthly_Budget": amt} for disp, amt in budgets.values()],
+                columns=BUDGET_COLS
             ).to_csv(BUDGETS_FILE, index=False)
             st.session_state["pending_toast"] = (f"Limit saved for {limit_cat}", "🎯")
             st.rerun()
@@ -204,7 +224,7 @@ with st.sidebar:
                 del budgets[limit_cat.lower()]
                 pd.DataFrame(
                     [{"Category": disp, "Monthly_Budget": amt} for disp, amt in budgets.values()],
-                    columns=["Category", "Monthly_Budget"]
+                    columns=BUDGET_COLS
                 ).to_csv(BUDGETS_FILE, index=False)
                 st.session_state["pending_toast"] = (f"Limit removed for {limit_cat}", "🗑️")
                 st.rerun()
@@ -238,11 +258,11 @@ breached_categories = set()
 enriched_records = []
 
 if not expenses_df.empty:
-    expenses_df = expenses_df.reset_index().rename(columns={"index": "RowID"})
-    expenses_df = expenses_df.sort_values(by=["Date", "RowID"])
+    calc_df = expenses_df.copy().reset_index().rename(columns={"index": "RowID"})
+    calc_df = calc_df.sort_values(by=["Date", "RowID"])
     running_monthly = defaultdict(float)
 
-    for _, row in expenses_df.iterrows():
+    for _, row in calc_df.iterrows():
         cat_key = str(row["Category"]).lower()
         ym_key = (cat_key, row["Date"].year, row["Date"].month)
         running_monthly[ym_key] += row["Amount"]
@@ -358,7 +378,7 @@ with col_sheet:
             with act2:
                 if st.button("🗑️ Delete Selected", use_container_width=True):
                     raw_df = load_expenses().drop(index=chosen["RowID"])
-                    raw_df.to_csv(EXPENSES_FILE, index=False)
+                    raw_df[EXPENSE_COLS].to_csv(EXPENSES_FILE, index=False)
                     st.session_state["pending_toast"] = ("Expense deleted.", "🗑️")
                     st.rerun()
         else:
